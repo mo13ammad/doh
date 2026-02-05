@@ -45,6 +45,89 @@ function _decodeDnsParam(dnsParam) {
   }
 }
 
+function _skipDnsName(bytes, startOffset) {
+  const length = bytes.length
+  let offset = startOffset
+
+  while (true) {
+    if (offset >= length) {
+      return -1
+    }
+
+    const labelLength = bytes[offset]
+
+    if (labelLength === 0) {
+      return offset + 1
+    }
+
+    const labelType = labelLength & 0xc0
+
+    if (labelType === 0xc0) {
+      if (offset + 1 >= length) {
+        return -1
+      }
+
+      const pointer = ((labelLength & 0x3f) << 8) | bytes[offset + 1]
+
+      if (pointer >= length) {
+        return -1
+      }
+
+      return offset + 2
+    }
+
+    if (labelType !== 0) {
+      return -1
+    }
+
+    if (labelLength > 63) {
+      return -1
+    }
+
+    offset += 1
+
+    if (offset + labelLength > length) {
+      return -1
+    }
+
+    offset += labelLength
+  }
+}
+
+function _validateDnsMessage(bytes) {
+  if (!bytes || bytes.length === 0) {
+    return { ok: false, error: "empty" }
+  }
+
+  if (bytes.length < 12) {
+    return { ok: false, error: "invalid_dns" }
+  }
+
+  const questionCount = (bytes[4] << 8) | bytes[5]
+
+  if (questionCount < 1) {
+    return { ok: false, error: "invalid_dns" }
+  }
+
+  let offset = 12
+
+  for (let i = 0; i < questionCount; i += 1) {
+    offset = _skipDnsName(bytes, offset)
+
+    if (offset < 0) {
+      return { ok: false, error: "invalid_dns" }
+    }
+
+    if (offset + 4 > bytes.length) {
+      return { ok: false, error: "invalid_dns" }
+    }
+
+    offset += 4
+  }
+
+  return { ok: true }
+}
+
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url)
@@ -64,10 +147,12 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
   let question = {}
   let forwardRequest = request
 
-  const method = request.clone().method.toUpperCase()
+  const method = request.method.toUpperCase()
   const acceptHeader = request.headers.get("Accept") ?? ""
   const contentTypeHeader = request.headers.get("content-type") ?? ""
-  const isWireformat = acceptHeader === "application/dns-message" || contentTypeDnsMessageRegex.test(contentTypeHeader)
+  const isWireformat =
+    (method === "GET" && acceptHeader === "application/dns-message") ||
+    (method === "POST" && contentTypeDnsMessageRegex.test(contentTypeHeader))
 
   if (method === "GET") {
     if (!supportedAcceptHeaders.includes(acceptHeader)) {
@@ -89,6 +174,12 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
       }
 
       if (isWireformat) {
+        const validation = _validateDnsMessage(decoded.bytes)
+
+        if (!validation.ok) {
+          return new Response("Failed to decode DNS packet", { status: 400 })
+        }
+
         const url = new URL(request.url)
         url.search = ""
 
@@ -124,6 +215,15 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
     }
   } else if (method === "POST") {
     if (isWireformat) {
+      const bodyBuffer = await request.arrayBuffer()
+      const bodyBytes = new Uint8Array(bodyBuffer)
+
+      const validation = _validateDnsMessage(bodyBytes)
+
+      if (!validation.ok) {
+        return new Response("Failed to decode DNS packet", { status: 400 })
+      }
+
       const headers = new Headers(request.headers)
       headers.set("Accept", "application/dns-message")
       headers.set("Content-Type", "application/dns-message")
@@ -132,7 +232,7 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
       forwardRequest = new Request(request.url, {
         method: "POST",
         headers: headers,
-        body: request.body,
+        body: bodyBytes,
       })
     } else {
       const dns = new Uint8Array(await request.clone().arrayBuffer())
@@ -185,7 +285,7 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
     if (responseResultsUseAnyResponse.length > 1) {
       newResponse = new Response("Multiple DoH providers have main set to true", { status: 409 })
     } else if (responseResultsUseSuccessfulResponse.length == 0) {
-      newResponse = new Response("All providers responded with an error", { status: 500 })
+      newResponse = new Response("All providers responded with an error", { status: 502 })
     } else if (responseResultsUseSuccessfulResponse.length == 1) {
       newResponse = new Response(
         responseResultsUseSuccessfulResponse[0].response.body,
@@ -201,6 +301,10 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
         status: 500,
       })
     }
+  }
+
+  if (isWireformat && newResponse.ok) {
+    newResponse.headers.set("Content-Type", "application/dns-message")
   }
 
   const responseFrom = newResponse.headers.get("CLOUDFLARE-DOH-WORKER-RESPONSE-FROM")
