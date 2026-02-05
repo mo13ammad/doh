@@ -1,0 +1,33 @@
+{
+  "private": true,
+  "name": "doh",
+  "type": "module",
+  "version": "0.0.0",
+  "description": "Cloudflare DoH Worker",
+  "main": "src/index.js",
+  "scripts": {
+    "compile": "workerd compile config.capnp > app",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "start": "wrangler dev",
+    "docker-deploy": "wrangler deploy --dry-run --keep-vars true --outdir dist",
+    "docker-start": "workerd serve config.capnp --verbose ",
+    "prepare": "husky install"
+  },
+  "author": "Trevor Lauder <trevor@lauder.family>",
+  "license": "MIT",
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "lint-staged": "^16.2.7",
+    "npm-check-updates": "^19.3.1",
+    "prettier": "^3.7.4",
+    "workerd": "^1.20260111.0",
+    "wrangler": "^4.58.0"
+  },
+  "dependencies": {
+    "dns-packet": "^5.6.1"
+  },
+  "lint-staged": {
+    "*.{js,css,md}": "prettier --write"
+  }
+}
