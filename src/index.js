@@ -4,7 +4,7 @@
 import { endpoints, loki, debug } from "./config.js"
 import { sendToLoki } from "./loki.js"
 import { sendDohRequest } from "./dns.js"
-import { supportedAcceptHeaders } from "./consts.js"
+import { supportedAcceptHeaders, contentTypeDnsMessageRegex } from "./consts.js"
 
 import * as dnsPacketImport from "dns-packet"
 
@@ -62,11 +62,15 @@ export default {
 async function handleRequest(request, endpoint, dohProviders, env, ctx) {
   const requestTimeStamp = Date.now()
   let question = {}
+  let forwardRequest = request
 
   const method = request.clone().method.toUpperCase()
+  const acceptHeader = request.headers.get("Accept") ?? ""
+  const contentTypeHeader = request.headers.get("content-type") ?? ""
+  const isWireformat = acceptHeader === "application/dns-message" || contentTypeDnsMessageRegex.test(contentTypeHeader)
 
   if (method === "GET") {
-    if (!supportedAcceptHeaders.includes(request.headers.get("Accept"))) {
+    if (!supportedAcceptHeaders.includes(acceptHeader)) {
       return new Response(`Unsupported Accept header\n\nUse one of: ${supportedAcceptHeaders}`, { status: 406 })
     }
 
@@ -84,15 +88,31 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
         return new Response("Failed to decode DNS packet", { status: 400 })
       }
 
-      try {
-        const packet = dnsPacket.decode(decoded.bytes)
+      if (isWireformat) {
+        const url = new URL(request.url)
+        url.search = ""
 
-        question = {
-          name: packet["questions"][0]["name"],
-          type: packet["questions"][0]["type"],
+        const headers = new Headers(request.headers)
+        headers.set("Accept", "application/dns-message")
+        headers.set("Content-Type", "application/dns-message")
+        headers.delete("content-length")
+
+        forwardRequest = new Request(url, {
+          method: "POST",
+          headers: headers,
+          body: decoded.bytes,
+        })
+      } else {
+        try {
+          const packet = dnsPacket.decode(decoded.bytes)
+
+          question = {
+            name: packet["questions"][0]["name"],
+            type: packet["questions"][0]["type"],
+          }
+        } catch (err) {
+          return new Response("Failed to decode DNS packet", { status: 400 })
         }
-      } catch (err) {
-        return new Response("Failed to decode DNS packet", { status: 400 })
       }
     } else if (searchParams.has("name")) {
       question = {
@@ -103,23 +123,36 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
       return new Response("GET requests must include one of name or dns as query parameters", { status: 400 })
     }
   } else if (method === "POST") {
-    const dns = new Uint8Array(await request.clone().arrayBuffer())
+    if (isWireformat) {
+      const headers = new Headers(request.headers)
+      headers.set("Accept", "application/dns-message")
+      headers.set("Content-Type", "application/dns-message")
+      headers.delete("content-length")
 
-    try {
-      const packet = dnsPacket.decode(dns)
+      forwardRequest = new Request(request.url, {
+        method: "POST",
+        headers: headers,
+        body: request.body,
+      })
+    } else {
+      const dns = new Uint8Array(await request.clone().arrayBuffer())
 
-      question = {
-        name: packet["questions"][0]["name"],
-        type: packet["questions"][0]["type"],
+      try {
+        const packet = dnsPacket.decode(dns)
+
+        question = {
+          name: packet["questions"][0]["name"],
+          type: packet["questions"][0]["type"],
+        }
+      } catch (err) {
+        return new Response("Failed to decode DNS packet", { status: 400 })
       }
-    } catch (err) {
-      return new Response("Failed to decode DNS packet", { status: 400 })
     }
   }
 
   const results = await Promise.all(
     dohProviders.map((config) => {
-      return sendDohRequest(request.clone(), config)
+      return sendDohRequest(forwardRequest.clone(), config)
     }),
   )
 
