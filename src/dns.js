@@ -1,9 +1,11 @@
 // Copyright 2025 Trevor Lauder.
 // SPDX-License-Identifier: MIT
 
-import * as dnsPacket from "dns-packet"
-
 import { contentTypeDnsJsonRegex, contentTypeDnsMessageRegex } from "./consts.js"
+import * as dnsPacketImport from "dns-packet"
+
+// Normalize CommonJS/ESM interop for dns-packet.
+const dnsPacket = dnsPacketImport?.decode ? dnsPacketImport : dnsPacketImport?.default ?? dnsPacketImport
 
 function _isBlocked(status, answers) {
   let blocked

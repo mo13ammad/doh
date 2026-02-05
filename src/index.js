@@ -6,7 +6,10 @@ import { sendToLoki } from "./loki.js"
 import { sendDohRequest } from "./dns.js"
 import { supportedAcceptHeaders } from "./consts.js"
 
-import * as dnsPacket from "dns-packet"
+import * as dnsPacketImport from "dns-packet"
+
+// Normalize CommonJS/ESM interop for dns-packet.
+const dnsPacket = dnsPacketImport?.decode ? dnsPacketImport : dnsPacketImport?.default ?? dnsPacketImport
 
 function _decodeDnsParam(dnsParam) {
   if (typeof dnsParam !== "string" || dnsParam.length === 0) {
