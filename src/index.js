@@ -8,6 +8,40 @@ import { supportedAcceptHeaders } from "./consts.js"
 
 import * as dnsPacket from "dns-packet"
 
+function _decodeDnsParam(dnsParam) {
+  if (typeof dnsParam !== "string" || dnsParam.length === 0) {
+    return { ok: false, error: "missing" }
+  }
+
+  // Accept base64url (RFC 4648) and standard base64; pad as needed.
+  let normalized = dnsParam.replace(/-/g, "+").replace(/_/g, "/")
+  const padLength = normalized.length % 4
+
+  if (padLength === 2) {
+    normalized += "=="
+  } else if (padLength === 3) {
+    normalized += "="
+  } else if (padLength === 1) {
+    return { ok: false, error: "invalid_base64" }
+  }
+
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)) {
+    return { ok: false, error: "invalid_base64" }
+  }
+
+  try {
+    const decoded = Buffer.from(normalized, "base64")
+
+    if (decoded.length === 0) {
+      return { ok: false, error: "invalid_base64" }
+    }
+
+    return { ok: true, bytes: decoded }
+  } catch (err) {
+    return { ok: false, error: "invalid_base64" }
+  }
+}
+
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url)
@@ -37,12 +71,25 @@ async function handleRequest(request, endpoint, dohProviders, env, ctx) {
 
     if (searchParams.has("dns")) {
       const dns = searchParams.get("dns")
-      const base64DecodedDns = Buffer.from(dns, "base64").toString("ascii")
-      const packet = dnsPacket.decode(Buffer.from(base64DecodedDns))
+      const decoded = _decodeDnsParam(dns)
 
-      question = {
-        name: packet["questions"][0]["name"],
-        type: packet["questions"][0]["type"],
+      if (!decoded.ok) {
+        if (decoded.error === "missing") {
+          return new Response("GET requests must include one of name or dns as query parameters", { status: 400 })
+        }
+
+        return new Response("Failed to decode DNS packet", { status: 400 })
+      }
+
+      try {
+        const packet = dnsPacket.decode(decoded.bytes)
+
+        question = {
+          name: packet["questions"][0]["name"],
+          type: packet["questions"][0]["type"],
+        }
+      } catch (err) {
+        return new Response("Failed to decode DNS packet", { status: 400 })
       }
     } else if (searchParams.has("name")) {
       question = {
